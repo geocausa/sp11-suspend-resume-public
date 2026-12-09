@@ -1,0 +1,242 @@
+From 93a4575b0f6aa771e39660579d412f98ad17bd0c Mon Sep 17 00:00:00 2001
+From: SP11 Linux Project <272055834+geocausa@users.noreply.github.com>
+Date: Wed, 25 Nov 2026 08:49:41 +0000
+Subject: [PATCH] wifi: ath12k: preserve learned country code and scan priority
+ across resume
+
+Without WoWLAN, WCN7850 cold-boots on resume and sends a default world
+("00") regulatory event. Because ab->new_regd[] is non-NULL once a
+country code was learned via 802.11d, ath12k_reg_validate_reg_info()
+previously accepted the boot-default "00" event, resetting wiphy to
+WORLD (101 passive channels) and forcing a redundant 7 s 11d discovery.
+
+In addition, ath12k_wmi_send_scan_start_cmd() computed arg->scan_priority
+but omitted writing it to cmd->scan_priority, leaving host scans at
+WMI_SCAN_PRIORITY_VERY_LOW (0), and inconclusive 11d "00" events could
+downgrade an already-learned country back to WORLD.
+
+Fix this cleanly across both mac80211 suspend/reconfig and NM down/up
+resume paths:
+1. Drop boot-default regdom events in ath12k_reg_validate_reg_info()
+   when a non-default ar->alpha2 is already cached.
+2. Mark ar->resume_cc_pending in ath12k_core_resume() and synchronously
+   restore ar->alpha2 and firmware's scan channel list in
+   ath12k_mac_op_start(), deferring 11d offload until scan #2 so
+   relocated devices still auto-detect a new country while normal wakes
+   scan immediately without 11d contention.
+3. Write cmd->scan_priority once a non-world country is learned, while
+   preserving cold-boot 11d priority when country is still unknown.
+4. Do not downgrade an already-learned non-world ar->alpha2 to "00" on
+   inconclusive 11d events.
+
+Tested on Surface Pro 11 OLED (X1E80100 + WCN7850) across real s2idle
+(freeze) wake to a 5540 MHz DFS AP: post-wake Wi-Fi reconnect dropped
+from 16.75 s (with WORLD regression and NM timeout) to 5.06 s (0 WORLD
+regressions, 0 warnings).
+---
+ drivers/net/wireless/ath/ath12k/core.c | 18 ++++++++-
+ drivers/net/wireless/ath/ath12k/core.h |  2 +
+ drivers/net/wireless/ath/ath12k/mac.c  | 56 +++++++++++++++++++++++++-
+ drivers/net/wireless/ath/ath12k/reg.c  | 18 +++++++--
+ drivers/net/wireless/ath/ath12k/wmi.c  |  2 +
+ 5 files changed, 89 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath12k/core.c b/drivers/net/wireless/ath/ath12k/core.c
+index b24286499..de0cc4bcb 100644
+--- a/drivers/net/wireless/ath/ath12k/core.c
++++ b/drivers/net/wireless/ath/ath12k/core.c
+@@ -232,8 +232,9 @@ EXPORT_SYMBOL(ath12k_core_resume_early);
+ 
+ int ath12k_core_resume(struct ath12k_base *ab)
+ {
++	struct ath12k *ar;
+ 	long time_left;
+-	int ret;
++	int ret, i;
+ 
+ 	ret = ath12k_core_continue_suspend_resume(ab);
+ 	if (ret <= 0)
+@@ -246,6 +247,15 @@ int ath12k_core_resume(struct ath12k_base *ab)
+ 		return -ETIMEDOUT;
+ 	}
+ 
++	for (i = 0; i < ab->num_radios; i++) {
++		ar = ab->pdevs[i].ar;
++		if (!ar || !ab->hw_params->current_cc_support)
++			continue;
++		if (ar->alpha2[0] && ar->alpha2[1] &&
++		    memcmp(ar->alpha2, "00", 2))
++			ar->resume_cc_pending = true;
++	}
++
+ 	return 0;
+ }
+ EXPORT_SYMBOL(ath12k_core_resume);
+@@ -1596,6 +1606,12 @@ static void ath12k_update_11d(struct work_struct *work)
+ 		pdev = &ab->pdevs[i];
+ 		ar = pdev->ar;
+ 
++		if ((!arg.alpha2[0] || !arg.alpha2[1] ||
++		     !memcmp(arg.alpha2, "00", 2)) &&
++		    ar->alpha2[0] && ar->alpha2[1] &&
++		    memcmp(ar->alpha2, "00", 2))
++			continue;
++
+ 		memcpy(&ar->alpha2, &arg.alpha2, 2);
+ 
+ 		reinit_completion(&ar->regd_update_completed);
+diff --git a/drivers/net/wireless/ath/ath12k/core.h b/drivers/net/wireless/ath/ath12k/core.h
+index 93fd227b4..ab95e53ad 100644
+--- a/drivers/net/wireless/ath/ath12k/core.h
++++ b/drivers/net/wireless/ath/ath12k/core.h
+@@ -749,6 +749,8 @@ struct ath12k {
+ 	enum ath12k_11d_state state_11d;
+ 	u8 alpha2[REG_ALPHA2_LEN];
+ 	bool regdom_set_by_user;
++	bool resume_cc_pending;
++	bool resume_cc_restored;
+ 	struct completion regd_update_completed;
+ 
+ 	struct completion fw_stats_complete;
+diff --git a/drivers/net/wireless/ath/ath12k/mac.c b/drivers/net/wireless/ath/ath12k/mac.c
+index 2c51d3567..01ef40164 100644
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -5753,8 +5753,12 @@ static int ath12k_mac_initiate_hw_scan(struct ieee80211_hw *hw,
+ 
+ 	if (ar->state_11d == ATH12K_11D_PREPARING &&
+ 	    ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
+-	    ahvif->vdev_subtype == WMI_VDEV_SUBTYPE_NONE)
+-		ath12k_mac_11d_scan_start(ar, arvif->vdev_id);
++	    ahvif->vdev_subtype == WMI_VDEV_SUBTYPE_NONE) {
++		if (ar->resume_cc_restored)
++			ar->resume_cc_restored = false;
++		else
++			ath12k_mac_11d_scan_start(ar, arvif->vdev_id);
++	}
+ 
+ 	return ret;
+ }
+@@ -9877,6 +9881,51 @@ static void ath12k_drain_tx(struct ath12k_hw *ah)
+ 		ath12k_mac_drain_tx(ar);
+ }
+ 
++static void ath12k_mac_restore_resume_cc(struct ath12k *ar)
++{
++	struct wmi_set_current_country_arg arg = {};
++	struct ath12k_hw *ah = ar->ah;
++	long time_left;
++	int ret;
++
++	if (!ar->resume_cc_pending)
++		return;
++
++	ar->resume_cc_pending = false;
++
++	if (!ar->ab->hw_params->current_cc_support ||
++	    !ar->alpha2[0] || !ar->alpha2[1] ||
++	    !memcmp(ar->alpha2, "00", 2))
++		return;
++
++	ah->regd_updated = false;
++	memcpy(&arg.alpha2, ar->alpha2, 2);
++	reinit_completion(&ar->regd_update_completed);
++	ret = ath12k_wmi_send_set_current_country_cmd(ar, &arg);
++	if (ret) {
++		ath12k_warn(ar->ab,
++			    "failed to restore country code on resume: %d\n",
++			    ret);
++		return;
++	}
++
++	time_left = wait_for_completion_timeout(&ar->regd_update_completed,
++						ATH12K_REG_UPDATE_TIMEOUT_HZ);
++	if (!time_left) {
++		ath12k_warn(ar->ab,
++			    "timeout waiting for country code restore on resume\n");
++		return;
++	}
++
++	ret = ath12k_reg_update_chan_list(ar, false);
++	if (ret && ret != -EINVAL)
++		ath12k_warn(ar->ab,
++			    "failed to update scan chan list on resume: %d\n",
++			    ret);
++	else
++		ar->resume_cc_restored = true;
++}
++
+ int ath12k_mac_op_start(struct ieee80211_hw *hw)
+ {
+ 	struct ath12k_hw *ah = ath12k_hw_to_ah(hw);
+@@ -9918,6 +9967,8 @@ int ath12k_mac_op_start(struct ieee80211_hw *hw)
+ 				   ar->pdev_idx, ret);
+ 			goto fail_start;
+ 		}
++
++		ath12k_mac_restore_resume_cc(ar);
+ 	}
+ 
+ 	return 0;
+@@ -10014,6 +10065,7 @@ static void ath12k_mac_stop(struct ath12k *ar)
+ 	cancel_work_sync(&ar->ab->rfkill_work);
+ 	cancel_work_sync(&ar->ab->update_11d_work);
+ 	ar->state_11d = ATH12K_11D_IDLE;
++	ar->resume_cc_restored = false;
+ 	complete(&ar->completed_11d_scan);
+ 
+ 	spin_lock_bh(&dp_pdev->ppdu_list_lock);
+diff --git a/drivers/net/wireless/ath/ath12k/reg.c b/drivers/net/wireless/ath/ath12k/reg.c
+index 89abf2e87..aabe31e2a 100644
+--- a/drivers/net/wireless/ath/ath12k/reg.c
++++ b/drivers/net/wireless/ath/ath12k/reg.c
+@@ -891,6 +891,7 @@ enum ath12k_reg_status ath12k_reg_validate_reg_info(struct ath12k_base *ab,
+ 						    struct ath12k_reg_info *reg_info)
+ {
+ 	int pdev_idx = reg_info->phy_id;
++	struct ath12k *ar;
+ 
+ 	if (reg_info->status_code != REG_SET_CC_STATUS_PASS) {
+ 		/* In case of failure to set the requested country,
+@@ -914,12 +915,21 @@ enum ath12k_reg_status ath12k_reg_validate_reg_info(struct ath12k_base *ab,
+ 	}
+ 
+ 	/* Avoid multiple overwrites to default regd, during core
+-	 * stop-start after mac registration.
++	 * stop-start after mac registration, and do not regress back
++	 * to default world regd while a learned country code is cached
++	 * for restore on resume or restart.
+ 	 */
+-	if (ab->default_regd[pdev_idx] && !ab->new_regd[pdev_idx] &&
++	if (ab->default_regd[pdev_idx] &&
+ 	    !memcmp(ab->default_regd[pdev_idx]->alpha2,
+-		    reg_info->alpha2, 2))
+-		return ATH12K_REG_STATUS_DROP;
++		    reg_info->alpha2, 2)) {
++		if (!ab->new_regd[pdev_idx])
++			return ATH12K_REG_STATUS_DROP;
++
++		ar = ab->pdevs[pdev_idx].ar;
++		if (ar && ar->alpha2[0] && ar->alpha2[1] &&
++		    memcmp(ar->alpha2, reg_info->alpha2, 2))
++			return ATH12K_REG_STATUS_DROP;
++	}
+ 
+ 	return ATH12K_REG_STATUS_VALID;
+ }
+diff --git a/drivers/net/wireless/ath/ath12k/wmi.c b/drivers/net/wireless/ath/ath12k/wmi.c
+index d5160af60..5da76a1c4 100644
+--- a/drivers/net/wireless/ath/ath12k/wmi.c
++++ b/drivers/net/wireless/ath/ath12k/wmi.c
+@@ -2704,6 +2704,8 @@ int ath12k_wmi_send_scan_start_cmd(struct ath12k *ar,
+ 		arg->scan_priority = WMI_SCAN_PRIORITY_MEDIUM;
+ 	else
+ 		arg->scan_priority = WMI_SCAN_PRIORITY_LOW;
++	if (ar->alpha2[0] && ar->alpha2[1] && memcmp(ar->alpha2, "00", 2))
++		cmd->scan_priority = cpu_to_le32(arg->scan_priority);
+ 	cmd->notify_scan_events = cpu_to_le32(arg->notify_scan_events);
+ 
+ 	ath12k_wmi_copy_scan_event_cntrl_flags(cmd, arg);
+-- 
+2.55.0
+

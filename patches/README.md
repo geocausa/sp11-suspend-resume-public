@@ -29,3 +29,7 @@ Apply in order (`series`) on top of upstream Linux `v7.3` (`c03c1a14507d`) to re
 | :--- | :--- | :--- | :--- |
 | `01-candidate-g6ts-async-resume-default-off.patch` | **Compiled & linked offline; NOT hardware-tested** | `unified13` (`git apply --check` clean) | Default-off (`defer_resume_power_on=Y`) moves synchronous 800 ms GPIO power-on out of `g6ts_resume()` to existing `recovery_work`. |
 | `02-rfc-ath12k-scan-priority-and-resume-regdom.patch` | **Source-verified RFC; NOT compiled or hardware-tested** | `unified13` (`git apply --check` clean) | Writes missing `cmd->scan_priority` in `ath12k/wmi.c:2704` and restores cached `ar->alpha2` on resume in `ath12k/mac.c:13549`. |
+
+## 4. `ultimate2-reference/` (December 2026)
+
+Selected exact wake-related source commits for review, not a standalone apply series. See [current baseline](../docs/09-ultimate2-current-baseline.md) for dependencies and evidence limits.

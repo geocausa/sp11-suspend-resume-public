@@ -4,7 +4,7 @@ This repository is a source and research archive of Linux `v7.3` kernel patches,
 drivers, wake-latency measurements, and reverse-engineering findings for the **Microsoft Surface Pro 11
 (OLED, Qualcomm Snapdragon X Elite `X1E80100`, codename Denali)**.
 
-> **Project status (19 November 2026).** Unified13 is the working Linux baseline on the tested unit.
+> **Current status (9 December 2026).** Ultimate v2 (`7.3.0-sp11-ultimate2+`) is the daily-driver kernel. Unified13 is the historical research baseline. See the [current baseline and wake improvements](docs/09-ultimate2-current-baseline.md) for implemented Wi-Fi, SSAM, touchscreen and lid-wake changes.
 > The lowest standby draw came from a separate trial. Windows testing ran on the same SP11,
 > with the SP7 as the analysis workstation and evidence store.
 
@@ -40,7 +40,7 @@ Three owner-attended `s2idle` cycles (`A1`, `A2`, `A3`) with lossless ftrace (`~
   * `msm` display driver completion: `0.46 s`
   * Wi-Fi PCIe root (`1c08000.pcie`) noirq: `0.37 s`
   * Root NVMe PCIe (`1bf8000.pcie`) noirq: `0.31 s`
-* **Wi-Fi reconnect after wake (`~16.3 s`):** A3 measured **15.60 s** in the first scan, whose request listed 101 frequencies. The driver review found an omitted priority field and a resume path that skips cached country reprogramming. Their effect on latency remains untested.
+* **Wi-Fi reconnect after wake (`~16.3 s`):** A3 measured **15.60 s** in the first scan, whose request listed 101 frequencies. The driver review found an omitted priority field and a resume path that skips cached country reprogramming. Their effect was untested in the historical run; the later implemented fix recorded 5.06 s reconnect (see [Ultimate v2 update](docs/09-ultimate2-current-baseline.md)).
 
 See [`docs/02-wake-latency-and-g6ts-touch.md`](docs/02-wake-latency-and-g6ts-touch.md) and
 [`docs/03-wifi-ath12k-post-wake-scan.md`](docs/03-wifi-ath12k-post-wake-scan.md).

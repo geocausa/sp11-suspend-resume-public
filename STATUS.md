@@ -1,4 +1,8 @@
-# Technical Status Matrix (2026-11-19)
+# Technical Status Matrix
+
+**Current update (2026-12-09):** Ultimate v2 is the daily driver. See [current baseline and qualification limits](docs/09-ultimate2-current-baseline.md). The matrix below preserves the historical November 19 research status; its RFC/prototype and daily-driver labels are not current.
+
+## Historical matrix (2026-11-19)
 
 Target hardware: **Microsoft Surface Pro 11 OLED (`microsoft,denali-oled`, Qualcomm `X1E80100`)**
 Base kernel: **Upstream Linux `v7.3` (`c03c1a14507d`)** + 47 patches (`7.3.0-sp11-unified13`)
