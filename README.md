@@ -17,6 +17,8 @@ for the required inputs and each trial's validation status.
 
 ---
 
+**Surface Pro 11 Linux** · [Audio](https://github.com/geocausa/SP11X1e-audio) · [Touch and pen](https://github.com/geocausa/SP11X1e-touchscreen) · [Cameras](https://github.com/geocausa/SP11X1ECamera) · **Suspend and resume**
+
 ## Highlights — What Was Proven on Hardware
 
 ### 1. Deep-Sleep SoC Residency: 0% → 99.96% (`CXSD` / `AOSD` / `DDR`) and 0.163 W Battery Standby
