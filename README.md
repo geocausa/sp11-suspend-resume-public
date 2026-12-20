@@ -68,6 +68,14 @@ See [`docs/02-wake-latency-and-g6ts-touch.md`](docs/02-wake-latency-and-g6ts-tou
   6. [`06-sp7-windows-evidence.md`](docs/06-sp7-windows-evidence.md) — SP7 research index, Windows measurements, source provenance and evidence limits.
   7. [`08-evidence-verification.md`](docs/08-evidence-verification.md) — Rechecked measurements, source reproduction and recovered Wi-Fi capture boundary.
 
+### Verify the 47-patch baseline
+
+Run this check from the repository root in a clean Linux checkout. The [checksum list](patches/unified13-base/SHA256SUMS) covers the ordered `series` file and its 47 patches. Standby experiments, wake candidates and Ultimate v2 reference patches are separate.
+
+```sh
+(cd patches/unified13-base && sha256sum --check SHA256SUMS)
+```
+
 ## Safety & Attribution Notes
 
 * The later Linux trials used a separate boot entry or default-off experimental hooks, with accepted unified13 available as the fallback.
